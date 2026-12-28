@@ -1,6 +1,6 @@
-# CoMedPO
+# Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization
 
-Official implementation of CoMedPO, introduced in our paper **Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization**.
+Official implementation of **CoMedPO** (ECCV 2026).
 
 CoMedPO aims to reduce reliance on background shortcuts in medical vision-language models while preserving clinically relevant context. It combines preference learning on original and lesion-masked images with a counterfactual comparison. We keep the background panel fixed and measure how perturbing the image changes the model’s preference between two responses.
 

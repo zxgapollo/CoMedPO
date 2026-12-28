@@ -1,3 +1,3 @@
-# CoMedPO
+# Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization
 
-The English project documentation, training instructions, and published-paper acknowledgments are maintained in [README.md](README.md).
+See [README.md](README.md) for the **CoMedPO** (ECCV 2026) documentation, training instructions, and acknowledgments.
