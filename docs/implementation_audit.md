@@ -1,42 +1,32 @@
-# CoMedPO implementation audit
+# CoMedPO implementation guide
 
-## Source and scope
+The [CoMedPO training script](../MMedPO/scripts/train_comedpo.sh) launches [`train.py`](../MMedPO/comedpo/train.py). Each training example pairs one clinical question with a preferred and a rejected response. CoMedPO uses four visual conditions to score six image–response combinations.
 
-This release starts from the user-provided `Med-main.zip`, whose archive comment and the source repository HEAD identify commit `e9debbce807d7e009ec1d872f4d7d0aac30b79f1` of `FAyyn/Med`. The audit used the supplied main manuscript, *Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization*, and its supplementary material. These PDFs are source material for the audit and are not added to this repository.
+## From images to preference scores
 
-## Findings and implementation mapping
+[`data.py`](../MMedPO/comedpo/data.py) loads the original image and a lesion-masked background. It builds or loads two composites that share the same background panel and clinical prompt. The right panel contains the original image in the factual composite and a noise-perturbed image in the counterfactual composite.
 
-| Paper component | Source snapshot | Released implementation |
-| --- | --- | --- |
-| Main Eq. (13), different visual conditions for chosen/rejected responses | `dpo_trainer_weighted.py` has policy/reference DPO with separate images and optional weights | `comedpo/loss.py` columns 0-1 implement the unweighted base term |
-| Main Eqs. (11)-(12), symmetric counterfactual contrast | No complete four-branch policy/reference contrast found in the available trainers | `comedpo/loss.py` columns 2-5 implement corrections for both responses |
-| Main Eq. (14), joint base plus causal objective | No connected joint training entry point found | `comedpo/model.py` and `comedpo/train.py` compute both terms in every update |
-| Four image conditions with common background and composite query | Historical masking, stitching, and TIE inference tools exist | `comedpo/data.py` consumes masks/backgrounds and creates or loads aligned composites |
-| Frozen SFT reference | Legacy DPO has reference-model machinery | New LoRA adapters are trained against the frozen adapter-disabled base/SFT checkpoint |
-| Answer-only sequence likelihood | Legacy DPO sums likelihoods; the MedGemma script uses a weighted mean-loss contrast without a reference ratio | New LLaVA integration aligns labels after visual-token insertion and sums only response-token log likelihoods |
-| Supplement Eq. (23), causal ratio weighting | Related TIE weighting experiments exist | Kept separate from the main-paper objective |
-| Training settings, main Section 5 | Several historical scripts and environment-specific configurations exist | LoRA, optimizer, and epoch defaults follow the reported training settings |
+[`model.py`](../MMedPO/comedpo/model.py) scores the following combinations in the order defined by `BRANCHES` in [`loss.py`](../MMedPO/comedpo/loss.py).
 
-`MMedPO/train/dpo/train_dpo_dual_gpu.py` references `tool.dual_gpu_dpo_trainer`, which is absent from the provided archive. `MMedPO/scripts/run_sppo.py` also relies on external `alignment` and `trainer` modules not supplied for that entry point. Therefore, those launchers cannot establish that the submitted CoMedPO equations were implemented in the available snapshot. Existing weighted or causal pair-ranking scripts are not interchangeable with the symmetric online objective.
+| Columns | Response | Visual input | Role |
+| --- | --- | --- | --- |
+| 0 | Preferred | Original image | Base preference margin |
+| 1 | Rejected | Lesion-masked background | Base preference margin |
+| 2, 3 | Preferred | Factual and counterfactual composites | Change in the preferred response score |
+| 4, 5 | Rejected | Factual and counterfactual composites | Change in the rejected response score |
 
-## Scope of changes
+The model scores each combination twice, once with the trainable LoRA adapter enabled and once with it disabled to obtain the frozen base or merged SFT reference. After visual tokens are inserted, `sequence_logps` sums log probabilities over answer tokens only.
 
-- Added an isolated CoMedPO package, launcher, requirements, and focused tests.
-- Replaced the project README and converted the remaining Chinese README text to English, reusing existing English copies where available.
-- Replaced hardcoded API/W&B credential literals in three inherited launch/training files and one launcher backup with environment-variable reads before publishing the new snapshot.
-- Retained all other inherited source, baseline algorithms, evaluation logic, data, and original license notices. Existing Python caches and ignored artifacts are excluded by Git ignore rules.
+For each column, `comedpo_loss` subtracts the reference log probability from the policy log probability. The base margin compares columns 0 and 1. The causal margin compares the change in score for the preferred response (2 minus 3) with the change for the rejected response (4 minus 5). The [training objective](../README.md#method) combines both losses with `--causal-weight`. Clinical-relevance, TIE, and causal-ratio weighting are separate from this objective.
 
-## Implementation details
+## Training and tests
 
-The objective follows main-paper Eqs. (11)-(14), not the causal-ratio weighting ablation in supplement S6.1. The training entry point exposes configurable hyperparameters and an explicit data contract.
+The trainer supports LLaVA-Med Mistral with a fresh LoRA adapter, single-device or distributed data parallel training, and resuming from the last completed epoch. See the [training instructions](../README.md#training) for defaults and launch commands.
 
-The new end-to-end adapter targets LLaVA-Med Mistral. It supports fresh CoMedPO LoRA adapters on an original or merged SFT checkpoint, single-device/DDP training, answer-only likelihoods, and recovery from the last completed epoch. It does not claim new end-to-end implementations for MedGemma, mDPO, SPPO, FSDP, or DeepSpeed. The inherited implementations remain available as historical code.
+The [regression tests](../README.md#tests) cover data preparation, preference margins, gradients, and checkpoint handling. The integration test uses a small, randomly initialized LLaVA-Mistral model and a local CLIP vision tower.
 
-Local validation uses a real tiny randomly initialized LLaVA-Mistral model and local CLIP tower, in addition to loss/data regression tests.
+## Related tools
 
-## Validation results
+This repository builds on [FAyyn/Med](https://github.com/FAyyn/Med) at commit `e9debbce807d7e009ec1d872f4d7d0aac30b79f1`. The CoMedPO training entry point does not support MedGemma, mDPO, SPPO, FSDP, or DeepSpeed. The repository retains the original baseline and evaluation code, data, and license notices.
 
-- 13 focused CPU tests passed with PyTorch 2.5.1, Transformers 4.37.2, PEFT 0.9.0, Accelerate 0.27.2, and Pillow 11.3.0.
-- A separate two-process CPU DDP smoke run completed one optimizer update and saved the adapter and checkpoint. The initial total/base/causal losses were 1.38629436 / 0.69314718 / 0.69314718, as expected when policy and reference start identically.
-- Training CLI help, Python compilation, launcher shell syntax, new README local links, and new-file whitespace checks passed.
-- New code and all README files contain English text; no Chinese README text remains.
+Two legacy launchers require additional modules. `MMedPO/train/dpo/train_dpo_dual_gpu.py` imports `tool.dual_gpu_dpo_trainer`, and `MMedPO/scripts/run_sppo.py` imports `alignment` and `trainer`. CoMedPO training does not depend on these launchers.

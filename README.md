@@ -1,10 +1,10 @@
 # CoMedPO
 
-Official code for **Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization**.
+Official implementation of CoMedPO, introduced in our paper **Towards Reliable Medical Large Vision-Language Models via Counterfactual Preference Optimization**.
 
-CoMedPO combines ordinary-input preference optimization with a symmetric factual/counterfactual preference contrast. It aims to reduce background shortcuts while preserving useful lesion-background context in medical vision-language models.
+CoMedPO aims to reduce reliance on background shortcuts in medical vision-language models while preserving clinically relevant context. It combines preference learning on original and lesion-masked images with a counterfactual comparison. We keep the background panel fixed and measure how perturbing the image changes the model’s preference between two responses.
 
-This repository builds on the [original project workspace](https://github.com/FAyyn/Med), [MMedPO](https://github.com/aiming-lab/MMedPO), and [MedEvalKit](https://github.com/alibaba-damo-academy/MedEvalKit). The CoMedPO implementation is in [`MMedPO/comedpo`](MMedPO/comedpo). The inherited baseline, curation, inference, and evaluation code is retained. See the [implementation audit](docs/implementation_audit.md) for the correspondence between the manuscript and the code.
+The core implementation is in [`MMedPO/comedpo`](MMedPO/comedpo). The [implementation guide](docs/implementation_audit.md) explains how the data loader, model, and loss work together. The baseline, data curation, inference, and evaluation tools build on the [original project workspace](https://github.com/FAyyn/Med), [MMedPO](https://github.com/aiming-lab/MMedPO), and [MedEvalKit](https://github.com/alibaba-damo-academy/MedEvalKit).
 
 ## Method
 
@@ -19,7 +19,7 @@ For a clinical question `T`, preferred response `y_w`, and rejected response `y_
 
 `I_null` is a Gaussian-noise-perturbed version of the original image. The left background panel is identical in both composites. `T'` prepends: "Both images belong to the same patient. Please analyze each and then provide a joint clinical conclusion."
 
-Define `a(y, x) = log π_θ(y|x) - log π_ref(y|x)`. Equations (11)-(14) of the manuscript become:
+Let `a(y, x) = log π_θ(y|x) - log π_ref(y|x)` denote the log probability ratio between the policy and the frozen reference. CoMedPO combines two preference margins in its training objective.
 
 ```text
 base_margin   = a(y_w, x) - a(y_l, x*)
@@ -31,7 +31,7 @@ L_cDPO   = mean(-log sigmoid(beta * causal_margin))
 L_CoMedPO = L_DPO + causal_weight * L_cDPO
 ```
 
-`beta = eta^{-1}` in the paper; it is separate from the optimizer learning rate. Both responses receive the counterfactual correction. Sequence log probabilities are **summed over answer tokens**, with prompt, visual, and padding tokens excluded. The reference is the frozen base/SFT checkpoint. Clinical-relevance and TIE sample weights are not applied to this objective.
+`beta = eta^{-1}` scales both margins independently of the optimizer learning rate. Both responses receive the counterfactual correction. Sequence log probabilities are **summed over answer tokens**, with prompt, visual, and padding tokens excluded. The reference is the frozen base/SFT checkpoint. Clinical-relevance and TIE sample weights are not applied to this objective.
 
 ## Installation
 
@@ -74,7 +74,7 @@ The example illustrates the schema; it is not a clinical annotation. Supply cura
 - Without precomputed composites, the loader generates a fixed, seeded additive Gaussian perturbation per record. `--noise-std` is measured in `[0, 1]` pixel units, followed by clipping to that range. The two complete panels are preserved by square-padding before CLIP preprocessing.
 - Existing MMedPO single-turn `conversations` / `rejected_conversations` records are accepted after adding `lesion_mask` or `background_image`. Existing `weighted_score` fields are ignored. A weighted preference file by itself does **not** supply the required causal visual conditions.
 
-The repository includes historical manifests and curation tools, but it does not bundle a complete, validated CoMedPO training release for every benchmark. Obtain the corresponding dataset images, masks, and model weights separately. Existing localization tools are under `MMedPO/curation` and `MMedPO/tools`; the paper uses Med-SAM, while inherited scripts also include MedKLIP. The new trainer consumes their resulting masks rather than performing segmentation or paid response generation automatically.
+The repository includes historical manifests and curation tools, but it does not bundle a complete, validated CoMedPO training release for every benchmark. Obtain the corresponding dataset images, masks, and model weights separately. We use Med-SAM for lesion localization. Additional tools include MedKLIP in `MMedPO/curation` and CLIPSeg in `MMedPO/tools`. The trainer reads prepared masks or backgrounds and response pairs. It does not run segmentation or call paid response generation services.
 
 ## Training
 
@@ -100,7 +100,7 @@ NUM_PROCESSES=8 bash MMedPO/scripts/train_comedpo.sh \
   --beta 0.1 --noise-std 0.1
 ```
 
-The defaults reported in the manuscript are LoRA rank 128, scaling 256, dropout 0.05, no bias, three epochs, per-device batch size two, gradient accumulation one, learning rate `1e-6`, cosine scheduling, warmup ratio `0.03`, zero weight decay, and causal weight `1.0`. The paper reports eight A100 GPUs. This entry point supports single-device and DDP training; FSDP and DeepSpeed are not implemented here.
+By default, the trainer uses LoRA rank 128, scaling 256, dropout 0.05, no bias, three epochs, per-device batch size two, gradient accumulation one, learning rate `1e-6`, cosine scheduling, warmup ratio `0.03`, zero weight decay, and causal weight `1.0`. We used eight A100 GPUs for training. This entry point supports single-device and DDP training. FSDP and DeepSpeed are not supported.
 
 Maximum combined text/image length defaults to 2048. Overlength examples raise an error instead of silently losing response tokens. Gradient checkpointing is enabled by default. The available new model integration is LLaVA-Med Mistral; the loss function is architecture-independent, but MedGemma requires its own model-specific adapter.
 
@@ -150,9 +150,9 @@ The tests check equation values, all four causal gradient signs, reference detac
 | `MMedPO/inference/`, `MMedPO/curation/`, `MMedPO/utils/` | Inference, localization, and historical data processing |
 | `MedEvalKit/` | Inherited medical model evaluation framework |
 | `baselines/`, `evaluation/`, `analysis/` | Baselines, metric tools, and experiment analysis |
-| `tests/`, `docs/implementation_audit.md` | CoMedPO regression tests and paper-to-code audit |
+| `tests/`, `docs/implementation_audit.md` | CoMedPO regression tests and implementation guide |
 
-Some historical launchers depend on files that were absent from the source snapshot. In particular, `train_dpo_dual_gpu.py` imports the missing `tool.dual_gpu_dpo_trainer`. Those legacy paths are not the new CoMedPO entry point.
+For CoMedPO training, use [`train_comedpo.sh`](MMedPO/scripts/train_comedpo.sh). The legacy `train_dpo_dual_gpu.py` launcher depends on `tool.dual_gpu_dpo_trainer`, which is missing from this repository.
 
 ## Acknowledgments and references
 
